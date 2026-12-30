@@ -109,6 +109,24 @@ lại các kịch bản đó (giống `--resume`), tối đa 2 lần. Không ch�
 bấm Ctrl+C / đóng trình duyệt, hoặc khi đạt `max_exports`. Mã thoát: `0` xong hết, `1` vẫn còn lỗi, `3` tài khoản
 bị khoá hoặc bị đăng xuất (đừng chạy lại tự động).
 
+### Chạy tự động trên máy Windows (ngày 1 hằng tháng) — nên dùng
+
+Đăng ký lịch một lần (mở PowerShell trong thư mục tool):
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1              # 08:17 ngày 1 hằng tháng
+powershell -ExecutionPolicy Bypass -File scripts\register_task.ps1 -Time 07:45  # đổi giờ
+```
+Task Scheduler sẽ chạy `scripts\run_monthly.bat`: chạy tất cả thị trường, phần lỗi tự chạy lại 2 lần (cách nhau
+10 phút), log ghi vào `logs\monthly_<ngày>_<giờ>.log`. Mã kết quả (cột *Last Run Result* trong Task Scheduler):
+`0x0` xong hết, `0x1` vẫn còn lỗi (chạy lại với `--resume`), `0x3` tài khoản bị khoá / bị đăng xuất.
+- Chạy thử ngay: `schtasks /Run /TN "Weplan monthly export"`, hoặc chạy tay `scripts\run_monthly.bat`
+  (thêm `-k "VTB_*"` để thử 1 thị trường). Xoá lịch: `schtasks /Delete /TN "Weplan monthly export" /F`.
+- Máy cần **bật và đã đăng nhập Windows** (khoá màn hình thì được). Nếu máy đang Sleep, task sẽ đánh thức máy
+  (cần bật *Allow wake timers* trong Power Options). Nếu máy tắt đúng lúc đó, task chạy ngay khi bật lại.
+- Trong lúc chạy, tool **giữ máy không tự ngủ** (màn hình vẫn tắt bình thường), nên không còn lỗi
+  `ERR_NETWORK_IO_SUSPENDED`. Laptop thì nên cắm sạc và không gập máy.
+- Phiên đăng nhập hết hạn thì task dừng với `0x3`: chạy lại `python -m weplan_export login`.
+
 ### Chạy tự động trên GitHub Actions (ngày 1 hằng tháng)
 
 File `.github/workflows/monthly-export.yml` chạy lúc 08:17 giờ Việt Nam ngày 1 hằng tháng. Nó xuất **lần lượt

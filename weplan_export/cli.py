@@ -10,6 +10,19 @@ from .actions import STEPS
 from .config import filter_scenarios, load_config, load_scenarios, order_by_market
 
 
+def _keep_awake() -> None:
+    """Windows: keep the PC from going to sleep while this process runs (a PC that sleeps mid-run
+    makes Chromium fail with net::ERR_NETWORK_IO_SUSPENDED). The screen may still turn off; the
+    request ends with the process."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+            ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+        except Exception:
+            pass
+
+
 EXIT_BLOCKED = 3  # the account is suspended or logged out: do not run again automatically
 
 
@@ -149,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  - {s.name}")
     print()
     from .runner import run_scenarios
+    _keep_awake()
     cleanup = not (args.resume or args.no_cleanup)
     attempt = 0
     try:
