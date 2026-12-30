@@ -714,3 +714,44 @@ def test_no_cleanup_on_resume_or_before_any_download(tmp_path, config):
     f.write_text(yaml.safe_dump(doc))
     run_scenarios(load_scenarios([f]), config, cleanup=False)  # --resume / --no-cleanup
     assert old.exists()
+
+
+def _cli_files(tmp_path, server, scenarios):
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(yaml.safe_dump({"base_url": server, "output_dir": str(tmp_path / "out"),
+                                   "auth": {"required": False}}))
+    sc = tmp_path / "s.yaml"
+    sc.write_text(yaml.safe_dump({"scenarios": scenarios}))
+    return str(cfg), str(sc)
+
+
+def test_retries_run_failed_scenarios_again(tmp_path, server, capsys, monkeypatch):
+    from weplan_export import actions
+    from weplan_export.cli import main
+    calls = {"n": 0}
+
+    def flaky(ctx, args):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise actions.StepError("An error occurred while performing the query")
+
+    monkeypatch.setitem(actions.STEPS, "flaky", flaky)
+    cfg, sc = _cli_files(tmp_path, server, [
+        {"name": "a", "steps": [{"goto": "/app/bi/coverage"}]},
+        {"name": "b", "steps": [{"goto": "/app/bi/coverage"}, {"flaky": None}]},
+    ])
+    assert main(["-c", cfg, "run", sc, "--retries", "2", "--retry-wait", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "1 scenario(s) not finished: retry 1/2" in out
+    assert "retry 2/2" not in out and calls["n"] == 2
+
+
+def test_blocked_account_exits_3_without_retry(tmp_path, server, capsys):
+    from weplan_export.cli import EXIT_BLOCKED, main
+    cfg, sc = _cli_files(tmp_path, server, [
+        {"name": "a", "steps": [{"goto": "/suspended"}, {"choose_view": "macro"}]},
+        {"name": "b", "steps": [{"goto": "/app/bi/coverage"}]},
+    ])
+    assert main(["-c", cfg, "run", sc, "--retries", "3", "--retry-wait", "0"]) == EXIT_BLOCKED
+    out = capsys.readouterr().out
+    assert "Not retrying" in out and "retry 1/" not in out

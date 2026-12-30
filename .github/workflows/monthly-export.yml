@@ -1,0 +1,135 @@
+# Xuất dữ liệu Weplan tự động vào ngày 1 hằng tháng, lần lượt từng thị trường.
+#
+# Trước khi bật (xem README, mục "Chạy tự động trên GitHub Actions"):
+#   1. Chuyển repository sang Private (dữ liệu tải về được lưu thành artifact của workflow).
+#   2. Thêm secret WEPLAN_STORAGE_STATE (file .auth/state.json, mã hoá base64), hoặc
+#      WEPLAN_USERNAME + WEPLAN_PASSWORD.
+#   3. Thêm biến (Variables) WEPLAN_SCHEDULE_ENABLED = true để lịch hằng tháng chạy.
+#      Chưa đặt biến này thì chỉ chạy khi bấm "Run workflow" bằng tay.
+name: Monthly Weplan export
+
+on:
+  schedule:
+    - cron: "17 1 1 * *"   # 01:17 UTC ngày 1 = 08:17 giờ Việt Nam
+  workflow_dispatch:
+    inputs:
+      markets:
+        description: "Mã thị trường, cách nhau bởi dấu phẩy (để trống = tất cả trong config.yaml)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weplan-export
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch' || vars.WEPLAN_SCHEDULE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      markets: ${{ steps.markets.outputs.markets }}
+    steps:
+      - name: Refuse to run in a public repository
+        if: vars.WEPLAN_ALLOW_PUBLIC != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" != "true" ]; then
+            echo "::error::This repository is public: exported files and screenshots would be downloadable by anyone. Make it private first (Settings > General > Danger Zone)."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Markets to export
+        id: markets
+        env:
+          INPUT: ${{ inputs.markets }}
+        run: |
+          pip install -q pyyaml
+          python - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os, yaml
+          cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
+          codes = [m["code"] for m in cfg["vars"]["markets"]]
+          wanted = [c.strip().upper() for c in os.environ.get("INPUT", "").split(",") if c.strip()]
+          unknown = [c for c in wanted if c not in codes]
+          if unknown:
+              raise SystemExit(f"Unknown market(s): {unknown}; known: {codes}")
+          print("markets=" + json.dumps(wanted or codes))
+          EOF
+
+  export:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      max-parallel: 1     # one market after another, never in parallel
+      fail-fast: true     # a blocked account / missing login cancels the markets left
+      matrix:
+        market: ${{ fromJSON(needs.plan.outputs.markets) }}
+    env:
+      MARKET: ${{ matrix.market }}
+    steps:
+      - name: Rest after the previous market
+        if: strategy.job-index > 0
+        run: sleep $((300 + RANDOM % 300))
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Login session
+        env:
+          WEPLAN_STORAGE_STATE: ${{ secrets.WEPLAN_STORAGE_STATE }}
+          HAS_PASSWORD: ${{ secrets.WEPLAN_USERNAME != '' && secrets.WEPLAN_PASSWORD != '' }}
+        run: |
+          mkdir -p .auth
+          if [ -n "$WEPLAN_STORAGE_STATE" ]; then
+            echo "$WEPLAN_STORAGE_STATE" | base64 -d > .auth/state.json
+          elif [ "$HAS_PASSWORD" != "true" ]; then
+            echo "::error::Add the secret WEPLAN_STORAGE_STATE (or WEPLAN_USERNAME and WEPLAN_PASSWORD)."
+            exit 1
+          fi
+
+      - name: Export ${{ matrix.market }}
+        env:
+          WEPLAN_USERNAME: ${{ secrets.WEPLAN_USERNAME }}
+          WEPLAN_PASSWORD: ${{ secrets.WEPLAN_PASSWORD }}
+        run: |
+          set +e
+          python -m weplan_export run -k "${MARKET}_*" --retries 2 --retry-wait 600 2>&1 | tee run.log
+          code=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### ${MARKET}"
+            echo '```'
+            sed -n '/^RESULT /,$p' run.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$code" in
+            0) ;;
+            3) echo "::error::${MARKET}: the account is blocked or logged out. Stopping all markets."
+               exit 1 ;;
+            *) echo "::warning::${MARKET}: some exports still failed after 2 retries (see the summary). Run this market again with 'Run workflow'." ;;
+          esac
+
+      - name: Upload files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: weplan-${{ matrix.market }}-${{ github.run_number }}
+          path: downloads/
+          if-no-files-found: ignore
+          retention-days: 30

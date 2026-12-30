@@ -279,6 +279,16 @@ def delete_other_months(output_dir: str | Path, year: int, month: int) -> list[P
     return deleted
 
 
+class RunResults(list):
+    """Results of one run, plus why it stopped early: `blocked` when the account was locked
+    or logged out (retrying would not help and must not be done)."""
+
+    def __init__(self, items=(), stop_reason: str | None = None, blocked: bool = False):
+        super().__init__(items)
+        self.stop_reason = stop_reason
+        self.blocked = blocked
+
+
 class _RunState:
     """Tracks whether the user closed the browser / pressed Ctrl+C, to stop the whole run."""
 
@@ -286,6 +296,7 @@ class _RunState:
         self.stop_reason: str | None = None
         self.closing = False  # True while the tool itself closes pages/contexts
         self.graceful = False  # stopped on purpose (export limit): keep the session
+        self.blocked = False  # account suspended / logged out
 
     def watch_page(self, page) -> None:
         page.on("close", lambda _: self._closed("the browser window was closed"))
@@ -429,6 +440,7 @@ def run_scenarios(scenarios: list[Scenario], config: dict, headed: bool | None =
                     reason = str(e) if isinstance(e, AccountBlocked) else blocked_reason(page, config)
                     if reason:
                         state.stop_reason = reason
+                        state.blocked = True
                         log(f"!! {reason}. Stopping the whole run: do not retry until the account works "
                             "again in a normal browser, then continue with --resume.")
                         _save_evidence(page, artifacts_dir, sc.name, res)
@@ -498,7 +510,7 @@ def run_scenarios(scenarios: list[Scenario], config: dict, headed: bool | None =
                 pass
 
     _write_report(earlier + results, artifacts_dir, state.stop_reason)
-    return results
+    return RunResults(results, state.stop_reason, state.blocked)
 
 
 def _save_evidence(page, artifacts_dir: Path, name: str, res: Result) -> None:

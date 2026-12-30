@@ -4,9 +4,13 @@ from __future__ import annotations
 import argparse
 import glob
 import sys
+import time
 
 from .actions import STEPS
 from .config import filter_scenarios, load_config, load_scenarios, order_by_market
+
+
+EXIT_BLOCKED = 3  # the account is suspended or logged out: do not run again automatically
 
 
 def _scenario_files(patterns: list[str]) -> list[str]:
@@ -53,6 +57,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="rest after finishing a market, e.g. 300-600 (config: throttle.pause_after_market)")
     r.add_argument("--max-exports", type=int, metavar="N",
                    help="stop after N files; continue later with --resume (config: throttle.max_exports)")
+    r.add_argument("--retries", type=int, default=0, metavar="N",
+                   help="after the run, run the failed scenarios again up to N times (like --resume)")
+    r.add_argument("--retry-wait", type=float, default=600, metavar="SEC",
+                   help="wait before each retry (default: 600 s)")
     r.add_argument("--no-cleanup", action="store_true",
                    help="keep files of other months this time (config: cleanup.delete_other_months)")
     r.add_argument("--order", choices=["page", "market"], default=None,
@@ -141,11 +149,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  - {s.name}")
     print()
     from .runner import run_scenarios
+    cleanup = not (args.resume or args.no_cleanup)
+    attempt = 0
     try:
-        results = run_scenarios(scenarios, config, headed=True if args.headed else None,
-                            slow_mo=args.slow_mo, trace=args.trace, stop_on_fail=args.stop_on_fail,
-                            isolated=True if args.isolated else None, done=done,
-                            cleanup=not (args.resume or args.no_cleanup))
+        while True:
+            results = run_scenarios(scenarios, config, headed=True if args.headed else None,
+                                    slow_mo=args.slow_mo, trace=args.trace, stop_on_fail=args.stop_on_fail,
+                                    isolated=True if args.isolated else None, done=done, cleanup=cleanup)
+            if all(r.ok for r in results):
+                return 0
+            if getattr(results, "blocked", False):
+                print(f"\nAccount blocked or logged out: {results.stop_reason}. Not retrying.")
+                return EXIT_BLOCKED
+            # Stopped on purpose (Ctrl+C, browser closed, -x, export limit): never retry.
+            if getattr(results, "stop_reason", None) or attempt >= args.retries:
+                return 1
+            attempt += 1
+            finished = {r.scenario for r in results if r.ok}
+            done = done + [s.name for s in scenarios if s.name in finished]
+            scenarios = [s for s in scenarios if s.name not in finished]
+            print(f"\n{len(scenarios)} scenario(s) not finished: retry {attempt}/{args.retries} "
+                  f"in {args.retry_wait:g}s (same as --resume)", flush=True)
+            time.sleep(max(args.retry_wait, 0))
+            cleanup = False
     except KeyboardInterrupt:
         return 130
-    return 0 if all(r.ok for r in results) else 1

@@ -104,6 +104,35 @@ File được lưu vào thư mục `downloads/` (đổi ở `output_dir`). Cuố
 của trang tại thời điểm lỗi vào cùng thư mục đó, rồi chạy tiếp các kịch bản còn lại (dùng `-x` để dừng ngay).
 Exit code là 1 nếu có kịch bản lỗi, nên có thể gắn vào cron hoặc Task Scheduler.
 
+**Tự chạy lại phần lỗi**: `--retries 2 --retry-wait 600` = chạy xong mà còn kịch bản lỗi thì đợi 10 phút rồi chạy
+lại các kịch bản đó (giống `--resume`), tối đa 2 lần. Không chạy lại khi tài khoản bị khoá / bị đăng xuất, khi
+bấm Ctrl+C / đóng trình duyệt, hoặc khi đạt `max_exports`. Mã thoát: `0` xong hết, `1` vẫn còn lỗi, `3` tài khoản
+bị khoá hoặc bị đăng xuất (đừng chạy lại tự động).
+
+### Chạy tự động trên GitHub Actions (ngày 1 hằng tháng)
+
+File `.github/workflows/monthly-export.yml` chạy lúc 08:17 giờ Việt Nam ngày 1 hằng tháng. Nó xuất **lần lượt
+từng thị trường** trong `config.yaml`, mỗi thị trường một job (nghỉ 5–10 phút giữa hai thị trường), chạy lại
+phần lỗi 2 lần, rồi lưu file thành artifact `weplan-<mã>-<số lần chạy>` (giữ 30 ngày). Tải về ở tab **Actions**
+→ chọn lần chạy → mục **Artifacts**. Bảng kết quả từng thị trường nằm ở trang **Summary** của lần chạy.
+Tài khoản bị khoá hoặc bị đăng xuất thì workflow dừng luôn, các thị trường còn lại không chạy.
+
+Bật lên:
+1. **Chuyển repository sang Private** (Settings → General → Danger Zone → Change visibility). Repo công khai
+   thì ai có tài khoản GitHub cũng tải được artifact, nên workflow từ chối chạy khi repo còn công khai.
+2. Thêm secret (Settings → Secrets and variables → Actions → **New repository secret**):
+   - `WEPLAN_STORAGE_STATE`: phiên đăng nhập. Chạy `python -m weplan_export login` trên máy bạn, rồi mã hoá
+     file `.auth/state.json` sang base64 và dán vào. PowerShell:
+     `[Convert]::ToBase64String([IO.File]::ReadAllBytes(".auth\state.json")) | Set-Clipboard`.
+     Phiên hết hạn thì làm lại bước này.
+   - Hoặc `WEPLAN_USERNAME` và `WEPLAN_PASSWORD` để tool tự đăng nhập. Cách này chưa được thử trên trang
+     đăng nhập thật; nếu trang có captcha hay xác thực 2 bước thì phải dùng `WEPLAN_STORAGE_STATE`.
+3. Thử bằng tay trước: tab **Actions** → **Monthly Weplan export** → **Run workflow**, ô markets điền `VTB`.
+4. Chạy ổn thì bật lịch: tab **Variables** → **New repository variable** `WEPLAN_SCHEDULE_ENABLED` = `true`.
+
+Lưu ý: GitHub có thể chạy lịch trễ vài phút đến vài chục phút; trên repo không có commit nào trong 60 ngày,
+GitHub tự tắt lịch (bật lại ở tab Actions). Muốn chạy lại một thị trường: **Run workflow** với ô markets.
+
 ## 4. Viết kịch bản
 
 ```yaml
